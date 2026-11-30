@@ -37,6 +37,8 @@ writeFileSync(settingsFile, '\uFEFF' + JSON.stringify({
 const listeners = new Map()
 const routes = new Map()
 const logs = []
+/** 连接服务桩：undefined = 宿主没有该服务；对象 = requestRejection 桩。 */
+let connectionStub
 const fakeCtx = {
   logger: (scope) => ({
     info: () => {},
@@ -51,6 +53,7 @@ const fakeCtx = {
   inject (_services, cb) {
     cb({
       effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
+      get: (name) => (name === 'connection' ? connectionStub : undefined),
       webServer: {
         register: (route) => { routes.set(route.path, route.handler); return () => routes.delete(route.path) },
       },
@@ -106,6 +109,15 @@ check('startup 轨迹写入 effective', Boolean(startup && startup.effective))
 check('旧 muted:true 迁移成 enabled:false（带 BOM 也能读）', startup?.effective?.enabled === false, String(startup?.effective?.enabled))
 check('旧 toastEnabled:false 迁移成 toast.enabled:false', startup?.effective?.toast?.enabled === false, String(startup?.effective?.toast?.enabled))
 check('事件级开关默认全开', startup?.effective?.kinds?.finished === true, JSON.stringify(startup?.effective?.kinds))
+
+// ── 1.1 连接准入与同源校验 ─────────────────────────────────────────────
+connectionStub = { requestRejection: () => 401 }
+const denied = await call('/api/dsh-notify-chime/state')
+check('未认证请求返回 401', denied.status === 401, String(denied.status))
+connectionStub = { requestRejection: () => undefined }
+const crossSet = await call('/api/dsh-notify-chime/set', 'POST', { enabled: true }, { origin: 'http://evil.example', host: '127.0.0.1:3080' })
+check('跨站写请求返回 403', crossSet.status === 403, String(crossSet.status))
+connectionStub = undefined
 
 // ── 2. 总开关：disabled ─────────────────────────────────────────────────
 clearTrace()
