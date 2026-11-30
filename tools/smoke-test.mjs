@@ -357,15 +357,22 @@ emit({ type: 'goal/change', data: { goal: { phase: 'active' } } })
 check('目标非 blocked 不响', readTrace().length === 0, JSON.stringify(readTrace()))
 
 clearTrace()
-emit({ type: 'job/settled', data: { status: 'completed' } })
-emit({ type: 'job/settled', data: { status: 'killed' } })
+emit({ type: 'job/settled', data: { status: 'completed', detail: 'exit code: 0' } })
+emit({ type: 'job/settled', data: { status: 'killed', detail: 'exit code: 1' } })
 check('后台任务完成/终止不响', readTrace().length === 0, JSON.stringify(readTrace()))
+
+clearTrace()
+const jobSession = { id: 'session-job-fail', header: {} }
+emit({ type: 'job/settled', data: { status: 'completed', detail: 'exit code: 1' } }, jobSession)
+emit({ type: 'job/settled', data: { status: 'completed', detail: 'exit code: 0' } }, jobSession)
+run = readTrace()
+check('后台任务 exit code 非零响一次', run.filter((e) => e.kind === 'job-failed' && e.skipped === undefined).length === 1, JSON.stringify(run))
 
 clearTrace()
 emit({ type: 'job/settled', data: { status: 'failed', detail: 'exit 1' } })
 emit({ type: 'job/settled', data: { status: 'failed', detail: 'exit 2' } })
 run = readTrace()
-check('后台任务失败响一次', run.filter((e) => e.kind === 'job-failed' && e.skipped === undefined).length === 1, JSON.stringify(run))
+check('后台任务 producer 崩坏响一次', run.filter((e) => e.kind === 'job-failed' && e.skipped === undefined).length === 1, JSON.stringify(run))
 check('同会话第二次失败被 3 秒窗口压住', run.some((e) => e.skipped === 'job-window'), JSON.stringify(run))
 
 // 先把该会话的目标状态稳定在 blocked，再测「清除后重新受阻」

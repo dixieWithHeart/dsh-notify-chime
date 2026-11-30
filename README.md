@@ -4,10 +4,10 @@
 
 | 场景 | kind | 默认音色 |
 | --- | --- | --- |
-| 回合正常结束 | `finished` | 上行三音 |
+| 回合正常结束 | `finished` | 上行四音 |
 | 中断（停止、归档、取消） | `interrupted` | 下行两音 |
 | 出错结束 | `error` | 低频双响 |
-| Agent 提问（等回答） | `question` | 三声高音 |
+| Agent 提问（等回答） | `question` | 两音上扬，中间停顿 |
 | 等待审批（`approval/asked`） | `approval` | 上行双音，稍急 |
 | 计划评审（`exit_plan_mode`） | `plan-review` | 三音上行 |
 | 目标受阻（`goal/change` → `phase: blocked`） | `goal-blocked` | 低频下行 |
@@ -51,14 +51,14 @@ dsh plugin add dsh-notify-chime
 
 | 套 | 听感 |
 | --- | --- |
-| `default` | 明亮三音，1.0 起的出厂音效 |
+| `default` | 明亮四音，出厂音效（1.10.0 重做完成与提问） |
 | `soft` | 低八度、慢起音、谐波少，适合安静环境 |
 | `chime` | 长尾泛音，风铃感 |
 | `retro` | 方波短促，8-bit 味 |
 | `digital` | 硬起音脉冲，设备提示音 |
 | `wood` | 低频敲击，不刺耳 |
 
-每套保持同一语义：完成上行、中断下行、出错低频双响、提问高音催问。
+每套保持同一语义：完成是连续上行四音、提问是两音上扬且中间留停顿，两组结构不同；中断下行、出错低频双响不变。
 
 顶部选的是全局默认。某类事件要单配：点该行音色名（默认「跟随全局 ▾」）展开面板选，点「跟随全局」还原。
 
@@ -173,4 +173,4 @@ python tools/make_sounds.py          # 全部重生成
 python tools/make_sounds.py chime    # 只重生成一套
 ```
 
-`default` 套的合成参数与浮点运算顺序保持不变，重跑后哈希不变。
+`default` 套 1.10.0 起 `finished` / `question` 音型更新；其余事件与合成参数、浮点运算顺序保持不变，重跑可复现当前文件。
