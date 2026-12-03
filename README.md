@@ -166,11 +166,11 @@ node tools/smoke-test.mjs --verbose
 
 ## 音效来源
 
-`assets/` 下全部 WAV 由 `tools/make_sounds.py` 合成（正弦叠加 + 指数包络），无第三方采样素材，随包以 MIT 分发。
+`assets/` 下全部 WAV 由 `tools/make_sounds.py` 合成（正弦叠加 + 指数包络），无第三方采样素材，随包以 MIT 分发。1.10.2 起统一 44.1 kHz，每个音符起止加 4 ms 防爆斜坡，文件前后各留 12 ms 静音，并跳过超过 0.45 倍采样率的谐波，避免高频毛刺与播放器启停爆音。
 
 ```powershell
 python tools/make_sounds.py          # 全部重生成
 python tools/make_sounds.py chime    # 只重生成一套
 ```
 
-`default` 套 1.10.0 起 `finished` / `question` 音型更新；其余事件与合成参数、浮点运算顺序保持不变，重跑可复现当前文件。
+`default` 套 1.10.0 起 `finished` / `question` 音型更新；1.10.2 起全部音效加防爆处理（音高与音型不变），重跑可复现当前文件。

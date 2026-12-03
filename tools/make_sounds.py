@@ -19,8 +19,11 @@ import sys
 import wave
 
 SR_DEFAULT = 44100
-SR_PRESET = 22050
+# 预设套统一 44.1 kHz：与 default 一致，避免 22.05 kHz 在 48 kHz 声卡上重采样产生启停瞬态。
+SR_PRESET = 44100
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+# 每个音符起止的防爆斜坡（秒）：消除采样级硬切造成的爆音，同时不改音高。
+EDGE = 0.004
 
 
 def midi(note: float) -> float:
@@ -28,7 +31,7 @@ def midi(note: float) -> float:
     return 440.0 * (2.0 ** ((note - 69) / 12.0))
 
 
-def render_legacy(notes, length, gain=0.42, decay=5.5, sr=SR_DEFAULT):
+def render_legacy(notes, length, gain=0.42, decay=5.5, sr=SR_DEFAULT, release=0.0):
     """1.0 起的默认音效。浮点运算顺序刻意保持原样，重跑后文件哈希不变。"""
     total = int(sr * length)
     buf = [0.0] * total
@@ -42,18 +45,26 @@ def render_legacy(notes, length, gain=0.42, decay=5.5, sr=SR_DEFAULT):
                 break
             t = i / sr
             env = (1.0 - math.exp(-t / 0.006)) * math.exp(-decay * t)
+            if t < EDGE:
+                x = t / EDGE
+                env *= x * x * (3.0 - 2.0 * x)
+            tail = release if release > EDGE else EDGE
+            if t > dur - tail:
+                x = (dur - t) / tail
+                env *= x * x * (3.0 - 2.0 * x)
             phase = 2.0 * math.pi * f0 * t
-            s = (
-                math.sin(phase)
-                + 0.28 * math.sin(2.0 * phase)
-                + 0.10 * math.sin(3.0 * phase)
-                + 0.05 * math.sin(4.0 * phase)
-            )
+            s = math.sin(phase)
+            if 2.0 * f0 < sr * 0.45:
+                s += 0.28 * math.sin(2.0 * phase)
+            if 3.0 * f0 < sr * 0.45:
+                s += 0.10 * math.sin(3.0 * phase)
+            if 4.0 * f0 < sr * 0.45:
+                s += 0.05 * math.sin(4.0 * phase)
             buf[idx] += s * env * scale
     return normalize(buf, gain)
 
 
-def render(notes, length, gain, decay, attack, harmonics, sr):
+def render(notes, length, gain, decay, attack, harmonics, sr, release=0.0):
     """通用合成：attack 控制起音软硬，harmonics 是各次谐波权重。"""
     total = int(sr * length)
     buf = [0.0] * total
@@ -67,9 +78,19 @@ def render(notes, length, gain, decay, attack, harmonics, sr):
                 break
             t = i / sr
             env = (1.0 - math.exp(-t / attack)) * math.exp(-decay * t)
+            if t < EDGE:
+                x = t / EDGE
+                env *= x * x * (3.0 - 2.0 * x)
+            tail = release if release > EDGE else EDGE
+            if t > dur - tail:
+                x = (dur - t) / tail
+                env *= x * x * (3.0 - 2.0 * x)
             phase = 2.0 * math.pi * f0 * t
             s = 0.0
+            max_k = int((sr * 0.45) / f0)
             for k, weight in enumerate(harmonics, start=1):
+                if k > max_k:
+                    break
                 if weight:
                     s += weight * math.sin(k * phase)
             buf[idx] += s * env * scale
@@ -84,6 +105,12 @@ def normalize(buf, gain):
         x = max(-1.0, min(1.0, v * norm))
         frames += struct.pack("<h", int(x * 32767))
     return bytes(frames)
+
+
+def pad(data, sr, ms=12):
+    """前后补静音：让播放器在静音中启停，避免首尾缓冲切换的爆音。"""
+    silence = b"\x00\x00" * max(1, int(sr * ms / 1000))
+    return silence + data + silence
 
 
 def write(name, data, sr, subdir=""):
@@ -107,14 +134,14 @@ SETS = {
         "sr": SR_DEFAULT,
         "legacy": True,
         "sounds": {
-            "finished": dict(notes=[(79, 0.00, 0.34, 0.85), (84, 0.13, 0.34, 0.90), (88, 0.26, 0.60, 1.00)],
-                             length=0.90, gain=0.42, decay=5.0),
+            "finished": dict(notes=[(79, 0.00, 0.30, 0.85), (84, 0.10, 0.30, 0.90), (88, 0.20, 0.30, 0.95), (91, 0.32, 0.75, 0.90)],
+                             length=1.10, gain=0.42, decay=5.0, release=0.18),
             "interrupted": dict(notes=[(76, 0.00, 0.30, 1.00), (68, 0.16, 0.55, 0.95)],
                                 length=0.72, gain=0.42, decay=6.0),
             "error": dict(notes=[(55, 0.00, 0.26, 1.00), (55, 0.30, 0.42, 0.85)],
                           length=0.78, gain=0.40, decay=6.5),
-            "question": dict(notes=[(93, 0.00, 0.20, 0.90), (93, 0.20, 0.20, 0.95), (100, 0.40, 0.42, 1.00)],
-                             length=0.85, gain=0.34, decay=7.5),
+            "question": dict(notes=[(91, 0.00, 0.22, 0.90), (96, 0.34, 0.70, 0.90)],
+                             length=1.05, gain=0.34, decay=7.0, release=0.18),
             "approval": dict(notes=[(81, 0.00, 0.20, 0.90), (88, 0.14, 0.50, 1.00)],
                              length=0.75, gain=0.40, decay=6.0),
             "plan-review": dict(notes=[(84, 0.00, 0.24, 0.90), (88, 0.14, 0.24, 0.95), (91, 0.28, 0.55, 1.00)],
@@ -129,14 +156,14 @@ SETS = {
     "soft": {
         "sr": SR_PRESET, "attack": 0.025, "harmonics": (1.0, 0.10, 0.03),
         "sounds": {
-            "finished": dict(notes=[(67, 0.00, 0.38, 0.85), (72, 0.15, 0.38, 0.90), (76, 0.30, 0.70, 1.00)],
-                             length=1.05, gain=0.30, decay=3.2),
+            "finished": dict(notes=[(67, 0.00, 0.34, 0.85), (72, 0.12, 0.34, 0.90), (76, 0.24, 0.34, 0.95), (79, 0.38, 0.85, 0.90)],
+                             length=1.30, gain=0.30, decay=3.0, release=0.20),
             "interrupted": dict(notes=[(64, 0.00, 0.34, 1.00), (56, 0.18, 0.60, 0.95)],
                                 length=0.85, gain=0.30, decay=3.6),
             "error": dict(notes=[(43, 0.00, 0.30, 1.00), (43, 0.34, 0.50, 0.85)],
                           length=0.92, gain=0.30, decay=3.8),
-            "question": dict(notes=[(81, 0.00, 0.24, 0.90), (81, 0.24, 0.24, 0.95), (88, 0.48, 0.50, 1.00)],
-                             length=1.05, gain=0.30, decay=3.4),
+            "question": dict(notes=[(79, 0.00, 0.26, 0.90), (84, 0.38, 0.75, 0.90)],
+                             length=1.20, gain=0.30, decay=3.2, release=0.20),
             "approval": dict(notes=[(69, 0.00, 0.30, 0.90), (76, 0.18, 0.60, 1.00)],
                              length=0.95, gain=0.30, decay=3.2),
             "plan-review": dict(notes=[(72, 0.00, 0.34, 0.90), (76, 0.18, 0.34, 0.95), (79, 0.36, 0.65, 1.00)],
@@ -149,16 +176,16 @@ SETS = {
     },
     # 钟声：长尾、泛音密集、金属感
     "chime": {
-        "sr": SR_PRESET, "attack": 0.002, "harmonics": (1.0, 0.45, 0.30, 0.20, 0.12),
+        "sr": SR_PRESET, "attack": 0.006, "harmonics": (1.0, 0.40, 0.24, 0.14, 0.06),
         "sounds": {
-            "finished": dict(notes=[(84, 0.00, 0.50, 0.90), (88, 0.12, 0.50, 0.95), (91, 0.24, 0.90, 1.00)],
-                             length=1.30, gain=0.30, decay=2.0),
+            "finished": dict(notes=[(84, 0.00, 0.45, 0.90), (88, 0.12, 0.45, 0.95), (91, 0.24, 0.45, 1.00), (96, 0.38, 1.00, 0.90)],
+                             length=1.60, gain=0.30, decay=2.0, release=0.22),
             "interrupted": dict(notes=[(79, 0.00, 0.50, 1.00), (72, 0.14, 0.90, 0.95)],
                                 length=1.10, gain=0.30, decay=2.2),
             "error": dict(notes=[(52, 0.00, 0.50, 1.00), (52, 0.28, 0.80, 0.85)],
                           length=1.20, gain=0.30, decay=2.4),
-            "question": dict(notes=[(93, 0.00, 0.30, 0.90), (93, 0.25, 0.30, 0.95), (96, 0.50, 0.90, 1.00)],
-                             length=1.35, gain=0.30, decay=2.0),
+            "question": dict(notes=[(91, 0.00, 0.35, 0.90), (96, 0.44, 1.00, 0.90)],
+                             length=1.55, gain=0.30, decay=2.0, release=0.22),
             "approval": dict(notes=[(86, 0.00, 0.45, 0.90), (93, 0.16, 0.85, 1.00)],
                              length=1.20, gain=0.30, decay=2.2),
             "plan-review": dict(notes=[(84, 0.00, 0.50, 0.90), (88, 0.16, 0.50, 0.95), (91, 0.32, 0.90, 1.00)],
@@ -171,16 +198,16 @@ SETS = {
     },
     # 复古：方波（奇次谐波）、短促、8-bit 味
     "retro": {
-        "sr": SR_PRESET, "attack": 0.001, "harmonics": (1.0, 0.0, 0.33, 0.0, 0.20),
+        "sr": SR_PRESET, "attack": 0.005, "harmonics": (1.0, 0.0, 0.30, 0.0, 0.12),
         "sounds": {
-            "finished": dict(notes=[(76, 0.00, 0.12, 0.90), (79, 0.10, 0.12, 0.95), (84, 0.20, 0.22, 1.00)],
-                             length=0.46, gain=0.34, decay=9.0),
+            "finished": dict(notes=[(76, 0.00, 0.10, 0.90), (79, 0.08, 0.10, 0.95), (84, 0.16, 0.10, 0.95), (88, 0.25, 0.28, 0.90)],
+                             length=0.60, gain=0.34, decay=9.0, release=0.10),
             "interrupted": dict(notes=[(72, 0.00, 0.12, 1.00), (64, 0.10, 0.20, 0.95)],
                                 length=0.38, gain=0.34, decay=9.0),
             "error": dict(notes=[(48, 0.00, 0.12, 1.00), (48, 0.16, 0.16, 0.85)],
                           length=0.38, gain=0.34, decay=10.0),
-            "question": dict(notes=[(88, 0.00, 0.10, 0.90), (88, 0.12, 0.10, 0.95), (91, 0.24, 0.18, 1.00)],
-                             length=0.46, gain=0.34, decay=9.0),
+            "question": dict(notes=[(88, 0.00, 0.10, 0.90), (93, 0.16, 0.28, 0.90)],
+                             length=0.52, gain=0.34, decay=9.0, release=0.10),
             "approval": dict(notes=[(79, 0.00, 0.10, 0.90), (84, 0.10, 0.20, 1.00)],
                              length=0.35, gain=0.34, decay=9.0),
             "plan-review": dict(notes=[(76, 0.00, 0.10, 0.90), (79, 0.09, 0.10, 0.95), (84, 0.18, 0.18, 1.00)],
@@ -193,16 +220,16 @@ SETS = {
     },
     # 电子：极硬起音、极短衰减，像设备提示音
     "digital": {
-        "sr": SR_PRESET, "attack": 0.0008, "harmonics": (1.0, 0.50, 0.0, 0.15),
+        "sr": SR_PRESET, "attack": 0.004, "harmonics": (1.0, 0.40, 0.0, 0.10),
         "sounds": {
-            "finished": dict(notes=[(81, 0.00, 0.09, 0.90), (85, 0.07, 0.09, 0.95), (88, 0.14, 0.16, 1.00)],
-                             length=0.34, gain=0.36, decay=14.0),
+            "finished": dict(notes=[(81, 0.00, 0.08, 0.90), (85, 0.06, 0.08, 0.95), (88, 0.12, 0.08, 0.95), (93, 0.20, 0.22, 0.90)],
+                             length=0.48, gain=0.36, decay=14.0, release=0.08),
             "interrupted": dict(notes=[(77, 0.00, 0.08, 1.00), (72, 0.07, 0.14, 0.95)],
                                 length=0.28, gain=0.36, decay=14.0),
             "error": dict(notes=[(57, 0.00, 0.08, 1.00), (57, 0.12, 0.12, 0.85)],
                           length=0.30, gain=0.36, decay=16.0),
-            "question": dict(notes=[(93, 0.00, 0.07, 0.90), (93, 0.10, 0.07, 0.95), (96, 0.20, 0.14, 1.00)],
-                             length=0.38, gain=0.36, decay=14.0),
+            "question": dict(notes=[(93, 0.00, 0.07, 0.90), (98, 0.14, 0.20, 0.90)],
+                             length=0.42, gain=0.36, decay=14.0, release=0.08),
             "approval": dict(notes=[(83, 0.00, 0.07, 0.90), (88, 0.08, 0.14, 1.00)],
                              length=0.26, gain=0.36, decay=14.0),
             "plan-review": dict(notes=[(81, 0.00, 0.07, 0.90), (85, 0.07, 0.07, 0.95), (88, 0.14, 0.14, 1.00)],
@@ -215,16 +242,16 @@ SETS = {
     },
     # 木质：低频、极快衰减，敲击感，不刺耳
     "wood": {
-        "sr": SR_PRESET, "attack": 0.001, "harmonics": (1.0, 0.70, 0.35, 0.20),
+        "sr": SR_PRESET, "attack": 0.003, "harmonics": (1.0, 0.70, 0.35, 0.20),
         "sounds": {
-            "finished": dict(notes=[(67, 0.00, 0.10, 0.90), (71, 0.08, 0.10, 0.95), (74, 0.16, 0.18, 1.00)],
-                             length=0.40, gain=0.42, decay=20.0),
+            "finished": dict(notes=[(67, 0.00, 0.09, 0.90), (71, 0.07, 0.09, 0.95), (74, 0.14, 0.09, 0.95), (79, 0.22, 0.24, 0.90)],
+                             length=0.52, gain=0.42, decay=20.0, release=0.10),
             "interrupted": dict(notes=[(64, 0.00, 0.10, 1.00), (57, 0.09, 0.16, 0.95)],
                                 length=0.32, gain=0.42, decay=20.0),
             "error": dict(notes=[(45, 0.00, 0.10, 1.00), (45, 0.14, 0.12, 0.85)],
                           length=0.34, gain=0.42, decay=22.0),
-            "question": dict(notes=[(79, 0.00, 0.09, 0.90), (79, 0.11, 0.09, 0.95), (83, 0.22, 0.14, 1.00)],
-                             length=0.42, gain=0.42, decay=20.0),
+            "question": dict(notes=[(79, 0.00, 0.09, 0.90), (84, 0.16, 0.24, 0.90)],
+                             length=0.46, gain=0.42, decay=20.0, release=0.10),
             "approval": dict(notes=[(69, 0.00, 0.09, 0.90), (74, 0.08, 0.16, 1.00)],
                              length=0.30, gain=0.42, decay=20.0),
             "plan-review": dict(notes=[(67, 0.00, 0.09, 0.90), (71, 0.08, 0.09, 0.95), (74, 0.16, 0.14, 1.00)],
@@ -242,12 +269,13 @@ def build(set_name, spec):
     subdir = "" if set_name == "default" else set_name
     sr = spec["sr"]
     for kind, sound in spec["sounds"].items():
+        release = sound.get("release", 0.0)
         if spec.get("legacy"):
-            data = render_legacy(sound["notes"], sound["length"], sound["gain"], sound["decay"], sr)
+            data = render_legacy(sound["notes"], sound["length"], sound["gain"], sound["decay"], sr, release)
         else:
             data = render(sound["notes"], sound["length"], sound["gain"], sound["decay"],
-                          spec["attack"], spec["harmonics"], sr)
-        write(f"{kind}.wav", data, sr, subdir)
+                          spec["attack"], spec["harmonics"], sr, release)
+        write(f"{kind}.wav", pad(data, sr), sr, subdir)
 
 
 def main(argv):
